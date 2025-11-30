@@ -1,0 +1,1496 @@
+
+---
+title: "Projet R - L1 CMI ISI"
+author: "Etude le qualité de l'air - Tous les pays respirent-ils un air aussi pollué ?"
+date: "Année scolaire 2024-2025"
+output:
+  html_document:
+    df_print: paged
+  pdf_document:
+    number_sections: yes
+fontsize: 12pt
+---
+
+**ANCIAUX Nathan, **   \
+**AUZELOUX Evan, **   \
+**JULIENNE Maxence**
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE)
+
+
+knitr::opts_chunk$set(echo = TRUE)
+
+```
+
+
+## Présentation générale
+
+  Pour ce projet, nous avons étudié ces 3 pays : la Norvège, la France et l'Inde. Ce choix est assez spontanné. La Norvège est un pays nordique connu pour sa bonne qualité de vie. La France est notre pays et représente un pays plutôt moyen en terme de pollution. Enfin l'Inde, pays notamment connu pour sa forte densité de population et une forte pollution.
+L'étude de ces pays est en fonction de 3 polluants : le PM2.5, le PM10 et le NO2. La principale raison de ce choix est le peu de données dont nous avons accès sur les autres polluants présents dans l'air. Il se trouve que ce sont aussi les plus surveillés par les services de santé.
+
+Dans le but de rendre notre projet appliquable à tout polluant et à tout pays, nous avons fait le choix de fonctionner avec une grande matrice globale qui rassemble toutes les informations necessaires. De cette manière, tous les indices sont ordonnés, connus et utilisables.
+
+
+## Mise en place des variables utiles
+
+  La première étape consiste à rendre les informations plus faciles d'accès et d'utilisation. Nous avons donc 'décomposé' le document csv et modifié certaines valeurs afin de créer une grande matrice avec toutes les informations nécessaires du fichiers csv :
+
+```{r cars}
+library(leaflet)
+library(corrplot)
+
+
+measurement = read.csv("openaq.csv", sep = ";") #ouvre le csv
+
+norway_NO2 = measurement[measurement$Country.Label == "Norway" & measurement$Pollutant == "NO2", ] #recupere toutes les lignes du pays et du polluant
+
+
+all_info_NO2 = norway_NO2[, c("Pollutant", "Value", "Unit", "Last.Updated")] #selectionne uniquement les colonnes nécessaires
+
+coordonnees_NO2 = unique(norway_NO2$Coordinates) #variable des coordonnées (car c'est un tuple)
+
+temps = strptime(norway_NO2$Last.Updated, format = "%Y-%m-%dT%H:%M:%S") #met la date au format souhaité
+
+N_NO2 = length(unique(norway_NO2$Location)) #nombre de ligne de norwayNO2
+N_NO2
+co_NO2 = matrix(0, N_NO2, 2) #nouvelle matrice des coordonnées où l'on utilise le tuple pour pouvoir traiter la longitude et latitude séparemment
+for (k in 1:N_NO2) {
+  co_NO2[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_NO2[k], ",")))
+}
+
+```
+
+
+## Définition des seuils de dangerosité
+
+Ensuite, nous définissons une échelle de dangerosité du polluant, qui va du clair vers le foncé, et un code couleur associé. Nous nous sommes basé sur les seuils de l'OMS (Organisation mondiale de la santé) - https://www.santepubliquefrance.fr/les-actualites/2021/pollution-de-l-air-l-oms-revise-ses-seuils-de-reference-pour-les-principaux-polluants-atmospheriques#:~:text=Les%20nouvelles%20lignes%20directrices%20de%20l%E2%80%99OMS%20proposent%20des,%28SO%202%29%20et%20le%20monoxyde%20de%20carbone%20%28CO%29.
+
+```{r a}
+
+#initialisation du code couleur pour les échelles
+colors = matrix(c(
+  0, "#F3E5FF",    # Très bonne qualité
+  4, "#D1C4E9",    # Bonne
+  8, "#B39DDB",    # Moyenne
+  12, "#9575CD",   # Médiocre
+  16, "#7E57C2",   # Mauvaise
+  20, "#673AB7",   # Très mauvaise
+  25, "#512DA8",   # Critique (seuil d'information)
+  50, "#4527A0",   # Alerte modérée
+  75, "#311B92",   # Alerte élevée
+  100, "#1A0F5F"   # Alerte maximale (seuil d'alerte)
+), ncol = 2, byrow = TRUE)
+
+#définition des variables qui permettront de calculer le taux de capteurs supérieurs à un certains seuil (la nième valeur de l'échelle)
+seuil_critique = as.numeric(colors[7,1])
+nb_capteur_critique = 0
+
+```
+
+
+## Initialisation de la matrice principale
+
+Maintenant, c'est l'initialisation de la matrice principale à 7 colonnes : latitude, longitude, polluant, valeur polluant, unité pollluant, date, couleur. 
+Pour la Norvège, ce sont les valeurs mesurées au 31 janvier 2025
+
+```{r pressure}
+
+all_info_matrix_NO2 = matrix(0, nrow = N_NO2, ncol = 7)
+for (k in 1:N_NO2) {
+  if (!is.na(co_NO2[k, 1]) & !is.na(co_NO2[k, 2])) { #si les coordonnées sont valides
+    if (format(temps[k], "%Y") == "2025" & format(temps[k], "%m") == "01" & format(temps[k], "%d") == "31" & as.numeric(all_info_NO2$Value[k])>=0){ #selectionne l'intervalle de temps sur lequel on veut les valeurs
+      all_info_matrix_NO2[k, 1] = as.numeric(co_NO2[k, 1]) #latitude
+      all_info_matrix_NO2[k, 2] = as.numeric(co_NO2[k, 2]) #longitude
+      all_info_matrix_NO2[k, 3] = as.character(all_info_NO2$Pollutant[k]) #polluant
+      all_info_matrix_NO2[k, 4] = as.numeric(all_info_NO2$Value[k]) #valeur du polluant
+      all_info_matrix_NO2[k, 5] = as.character(all_info_NO2$Unit[k]) #unité du polluant
+      all_info_matrix_NO2[k, 6] = as.character(temps[k]) #date
+      if (as.numeric(all_info_NO2$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_NO2$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_NO2[k, 7] = colors[10, 2]  #cas >= 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_NO2$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_NO2[k, 7] = colors[i, 2]
+            break
+        }
+      }
+    }
+  }
+}}
+
+all_info_matrix_NO2 = all_info_matrix_NO2[apply(all_info_matrix_NO2, 1, function(x) all(!is.na(x) & x != 0)), ] #supprime toutes les lignes contenant une valeur vide
+
+head(all_info_matrix_NO2)
+
+```
+
+
+
+## Traitement des données sous forme de cartes : 
+
+Il ne reste plus qu'à afficher la carte avec les valeurs de la matrice.
+
+```{r presure}
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_NO2[,2]),
+    lat = as.numeric(all_info_matrix_NO2[,1]),
+    popup = paste(all_info_matrix_NO2[, 3], " : ", round(as.numeric(all_info_matrix_NO2[, 4]), 2), " ", all_info_matrix_NO2[, 5]),
+    stroke = TRUE,                       
+    color = "grey",
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_NO2[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],
+    labels = c("0-4: Très bonne", "4-8", "8-12",
+               "12-16: Dégradée", "16-20",
+               "20-25", "25-50: Seuil OMS",
+               "50-75", "75-100", ">100: Alerte Pollution UE"),
+    title = "Qualité de l'air (NO2) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_NO2), 1), "%"),
+    position = "topright"
+  )
+m
+
+```
+
+### Affichage des autres cartes
+
+Nous appliquons les même lignes de code en modifiant simplement le nom du polluant.
+
+#### PM10 : 
+
+```{r presure2, echo = FALSE}
+
+
+norway_PM10 = measurement[measurement$Country.Label == "Norway" & measurement$Pollutant == "PM10", ]
+all_info_PM10 = norway_PM10[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+coordonnees_PM10 = unique(norway_PM10$Coordinates)
+temps = strptime(norway_PM10$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+N_PM10 = length(unique(norway_PM10$Location))
+
+
+co_PM10 = matrix(0, N_PM10, 2)
+for (k in 1:N_PM10) {
+  co_PM10[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_PM10[k], ",")))
+}
+
+colors = matrix(c(
+  0, "#F0F9FF",    # Très bonne qualité
+  7, "#D0EBFF",   # Bonne
+  16, "#A5D8FF",   # Moyenne
+  25, "#74C0FC",   # Médiocre
+  32, "#4DABF7",   # Mauvaise
+  40, "#339AF0",   # Très mauvaise
+  45, "#228BE6",   # Critique (seuil d'information)
+  100, "#1C7ED6",   # Alerte modérée
+  200, "#1971C2",   # Alerte élevée
+  300, "#1864AB"    # Alerte maximale (seuil d'alerte)
+), ncol = 2, byrow = TRUE)
+seuil_critique = as.numeric(colors[7,1])
+
+all_info_matrix_PM10 = matrix(0, nrow = N_PM10, ncol = 7)
+nb_capteur_critique = 0
+
+for (k in 1:N_PM10) {
+  if (!is.na(co_PM10[k, 1]) & !is.na(co_PM10[k, 2])) {
+    if (format(temps[k], "%Y") == "2025" & format(temps[k], "%m") == "01" & format(temps[k], "%d") == "31" & as.numeric(all_info_PM10$Value[k])>=0){
+      all_info_matrix_PM10[k, 1] = as.numeric(co_PM10[k, 1])
+      all_info_matrix_PM10[k, 2] = as.numeric(co_PM10[k, 2])
+      all_info_matrix_PM10[k, 3] = as.character(all_info_PM10$Pollutant[k])
+      all_info_matrix_PM10[k, 4] = as.numeric(all_info_PM10$Value[k])
+      all_info_matrix_PM10[k, 5] = as.character(all_info_PM10$Unit[k])
+      all_info_matrix_PM10[k, 6] = as.character(temps[k])
+      if (as.numeric(all_info_PM10$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_PM10$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_PM10[k, 7] = colors[10, 2]  # Cas ≥ 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_PM10$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_PM10[k, 7] = colors[i, 2]
+            break
+        }
+        }
+      }
+    }
+  }
+}
+all_info_matrix_PM10 = all_info_matrix_PM10[apply(all_info_matrix_PM10, 1, function(x) all(!is.na(x) & x != 0)), ]
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_PM10[,2]),
+    lat = as.numeric(all_info_matrix_PM10[,1]),
+    popup = paste(all_info_matrix_PM10[, 3], " : ", round(as.numeric(all_info_matrix_PM10[, 4]), 2), " ", all_info_matrix_PM10[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_PM10[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],  
+    labels = c("0-7: Très bonne", "7-16", "16-25",
+               "25-32: Dégradée", "32-40",
+               "40-45", "45-100: Seuil OMS",
+               "100-200", "200-300", ">300: Alerte Pollution UE"),
+    title = "Qualité de l'air (PM10) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_PM10), 1), "%"),
+    position = "topright"
+  )
+m
+
+```
+
+#### PM25 : 
+
+```{r presure3, echo = FALSE}
+
+library(leaflet)
+library(corrplot)
+
+measurement = read.csv("openaq.csv", sep = ";")
+
+norway_PM25 = measurement[measurement$Country.Label == "Norway" & measurement$Pollutant == "PM2.5", ]
+all_info_PM25 = norway_PM25[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+coordonnees_PM25 = unique(norway_PM25$Coordinates)
+temps = strptime(all_info_PM25$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+
+
+
+N_PM25 = length(unique(norway_PM25$Location))
+co_PM25 = matrix(0, N_PM25, 2)
+for (k in 1:N_PM25) {
+  co_PM25[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_PM25[k], ",")))
+}
+
+colors = matrix(c(
+  0, "#F0FFF4",    # Très bonne qualité
+  2, "#DCFFE4",    # Bonne
+  5, "#C8F7D0",   # Moyenne
+  7, "#A3E9B4",   # Médiocre
+  10, "#81D996",   # Mauvaise
+  12, "#66CC7F", # Très mauvaise
+  15, "#4CAF6A",   # Critique (valeur limite)
+  30, "#3D8B55",   # Alerte modérée
+  40, "#2E7D40",   # Alerte élevée
+  50, "#1B5E20"    # Alerte maximale
+), ncol = 2, byrow = TRUE)
+seuil_critique_A = as.numeric(colors[7,1])
+
+
+all_info_matrix_PM25 = matrix(0, nrow = N_PM25, ncol = 7)
+nb_capteur_critique = 0
+
+for (k in 1:N_PM25) {
+  if (!is.na(co_PM25[k, 1]) & !is.na(co_PM25[k, 2])) {
+    if (format(temps[k], "%Y") == "2025" & format(temps[k], "%m") == "01" & format(temps[k], "%d") == "31" & as.numeric(all_info_PM25$Value[k])>=0){
+      all_info_matrix_PM25[k, 1] = as.numeric(co_PM25[k, 1])
+      all_info_matrix_PM25[k, 2] = as.numeric(co_PM25[k, 2])
+      all_info_matrix_PM25[k, 3] = as.character(all_info_PM25$Pollutant[k])
+      all_info_matrix_PM25[k, 4] = as.numeric(all_info_PM25$Value[k])
+      all_info_matrix_PM25[k, 5] = as.character(all_info_PM25$Unit[k])
+      all_info_matrix_PM25[k, 6] = as.character(temps[k])
+      if (as.numeric(all_info_PM25$Value[k]) >= seuil_critique_A) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_PM25$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_PM25[k, 7] = colors[10, 2]  #cas >= 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_PM25$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_PM25[k, 7] = colors[i, 2]
+            break
+        }
+        }
+      }
+    }
+  }
+}
+all_info_matrix_PM25 = all_info_matrix_PM25[apply(all_info_matrix_PM25, 1, function(x) all(!is.na(x) & x != 0)), ]
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_PM25[,2]),
+    lat = as.numeric(all_info_matrix_PM25[,1]),
+    popup = paste(all_info_matrix_PM25[, 3], " : ", round(as.numeric(all_info_matrix_PM25[, 4]), 2), " ", all_info_matrix_PM25[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_PM25[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],
+    labels = c("0-2: Très bonne", "2-5", "5-7",
+               "7-10: Dégradée", "10-12",
+               "12-15", "15-30: Seuil OMS",
+               "30-40", "40-50", ">50: Alerte Pollution UE"),
+    title = "Qualité de l'air (PM2.5) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_PM25), 1), "%"),
+    position = "topright"
+  )
+m
+
+```
+
+Puis pour les deux autres pays, en changeant le nom du pays puis du polluant.
+
+#### France : 
+
+```{r p, echo=FALSE}
+
+library(leaflet)
+library(corrplot)
+
+measurement = read.csv("openaq.csv", sep = ";")
+norway_NO2 = measurement[measurement$Country.Label == "France" & measurement$Pollutant == "NO2", ]
+
+all_info_NO2 = norway_NO2[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+
+coordonnees_NO2 = unique(norway_NO2$Coordinates)
+
+temps = strptime(norway_NO2$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+
+N_NO2 = length(unique(norway_NO2$Location))
+
+co_NO2 = matrix(0, N_NO2, 2)
+for (k in 1:N_NO2) {
+  co_NO2[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_NO2[k], ",")))
+}
+
+
+colors = matrix(c(
+  0, "#F3E5FF",    # Très bonne qualité
+  4, "#D1C4E9",   # Bonne
+  8, "#B39DDB",   # Moyenne
+  12, "#9575CD",  # Médiocre
+  16, "#7E57C2",  # Mauvaise
+  20, "#673AB7",  # Très mauvaise
+  25, "#512DA8",  # Critique (seuil d'information)
+  50, "#4527A0",  # Alerte modérée
+  75, "#311B92",  # Alerte élevée
+  100, "#1A0F5F"   # Alerte maximale (seuil d'alerte)
+), ncol = 2, byrow = TRUE)
+seuil_critique = as.numeric(colors[7,1])
+
+nb_capteur_critique = 0
+
+all_info_matrix_NO2_F = matrix(0, nrow = N_NO2, ncol = 7)
+
+
+#on prend les mesures du 31 janvier
+for (k in 1:N_NO2) {
+  if (!is.na(co_NO2[k, 1]) & !is.na(co_NO2[k, 2])) {
+    if (format(temps[k], "%Y") == "2025" & format(temps[k], "%m") == "01" & format(temps[k], "%d") == "31" & as.numeric(all_info_NO2$Value[k])>=0){
+      all_info_matrix_NO2_F[k, 1] = as.numeric(co_NO2[k, 1])
+      all_info_matrix_NO2_F[k, 2] = as.numeric(co_NO2[k, 2])
+      all_info_matrix_NO2_F[k, 3] = as.character(all_info_NO2$Pollutant[k])
+      all_info_matrix_NO2_F[k, 4] = as.numeric(all_info_NO2$Value[k])
+      all_info_matrix_NO2_F[k, 5] = as.character(all_info_NO2$Unit[k])
+      all_info_matrix_NO2_F[k, 6] = as.character(temps[k])
+      if (as.numeric(all_info_NO2$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_NO2$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_NO2_F[k, 7] = colors[10, 2]  #cas >= 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_NO2$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_NO2_F[k, 7] = colors[i, 2]
+            break
+          }
+        }
+      }
+    }
+  }
+}
+all_info_matrix_NO2_F = all_info_matrix_NO2_F[apply(all_info_matrix_NO2_F, 1, function(x) all(!is.na(x) & x != 0)), ] #supprime toutes les lignes avec une valeur vide
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_NO2_F[,2]),
+    lat = as.numeric(all_info_matrix_NO2_F[,1]),
+    popup = paste(all_info_matrix_NO2_F[, 3], " : ", round(as.numeric(all_info_matrix_NO2_F[, 4]), 2), " ", all_info_matrix_NO2_F[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_NO2_F[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],
+    labels = c("0-4: Très bonne", "4-8", "8-12",
+               "12-16: Dégradée", "16-20",
+               "20-25", "25-50: Seuil OMS",
+               "50-75", "75-100", ">100: Alerte Pollution UE"),
+    title = "Qualité de l'air (NO2) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_NO2_F), 1), "%"),
+    position = "topright"
+  )
+m
+
+measurement = read.csv("openaq.csv", sep = ";")
+
+norway_PM10 = measurement[measurement$Country.Label == "France" & measurement$Pollutant == "PM10", ]
+all_info_PM10 = norway_PM10[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+coordonnees_PM10 = unique(norway_PM10$Coordinates)
+temps = strptime(norway_PM10$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+N_PM10 = length(unique(norway_PM10$Location))
+
+
+
+co_PM10 = matrix(0, N_PM10, 2)
+for (k in 1:N_PM10) {
+  co_PM10[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_PM10[k], ",")))
+}
+
+
+colors = matrix(c(
+  0, "#F0F9FF",    # Très bonne qualité
+  7, "#D0EBFF",   # Bonne
+  16, "#A5D8FF",   # Moyenne
+  25, "#74C0FC",   # Médiocre
+  32, "#4DABF7",   # Mauvaise
+  40, "#339AF0",   # Très mauvaise
+  45, "#228BE6",   # Critique (seuil d'information)
+  100, "#1C7ED6",   # Alerte modérée
+  200, "#1971C2",   # Alerte élevée
+  300, "#1864AB"    # Alerte maximale (seuil d'alerte)
+), ncol = 2, byrow = TRUE)
+seuil_critique = as.numeric(colors[7,1])
+
+
+all_info_matrix_PM10_F = matrix(0, nrow = N_PM10, ncol = 7)
+nb_capteur_critique = 0
+
+#on prend les mesures du 31 janvier
+for (k in 1:N_PM10) {
+  if (!is.na(co_PM10[k, 1]) & !is.na(co_PM10[k, 2])) {
+    if (format(temps[k], "%Y") == "2025" & format(temps[k], "%m") == "01" & format(temps[k], "%d") == "31" & as.numeric(all_info_PM10$Value[k])>=0){
+      all_info_matrix_PM10_F[k, 1] = as.numeric(co_PM10[k, 1])
+      all_info_matrix_PM10_F[k, 2] = as.numeric(co_PM10[k, 2])
+      all_info_matrix_PM10_F[k, 3] = as.character(all_info_PM10$Pollutant[k])
+      all_info_matrix_PM10_F[k, 4] = as.numeric(all_info_PM10$Value[k])
+      all_info_matrix_PM10_F[k, 5] = as.character(all_info_PM10$Unit[k])
+      all_info_matrix_PM10_F[k, 6] = as.character(temps[k])
+
+      if (as.numeric(all_info_PM10$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_PM10$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_PM10_F[k, 7] = colors[10, 2]  #cas >= 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_PM10$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_PM10_F[k, 7] = colors[i, 2]
+            break
+          }
+        }
+      }
+    }
+  }
+}
+
+all_info_matrix_PM10_F = all_info_matrix_PM10_F[apply(all_info_matrix_PM10_F, 1, function(x) all(!is.na(x) & x != 0)), ] #Sup toutes les lignes avec une valeur vide
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_PM10_F[,2]),
+    lat = as.numeric(all_info_matrix_PM10_F[,1]),
+    popup = paste(all_info_matrix_PM10_F[, 3], " : ", round(as.numeric(all_info_matrix_PM10_F[, 4]), 2), " ", all_info_matrix_PM10_F[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_PM10_F[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],  
+    labels = c("0-7: Très bonne", "7-16", "16-25",
+               "25-32: Dégradée", "32-40",
+               "40-45", "45-100: Seuil OMS",
+               "100-200", "200-300", ">300: Alerte Pollution UE"),
+    title = "Qualité de l'air (PM10) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_PM10_F), 1), "%"),
+    position = "topright"
+  )
+
+m
+
+
+measurement = read.csv("openaq.csv", sep = ";")
+
+norway_PM25 = measurement[measurement$Country.Label == "France" & measurement$Pollutant == "PM2.5", ]
+all_info_PM25 = norway_PM25[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+coordonnees_PM25 = unique(norway_PM25$Coordinates)
+temps = strptime(all_info_PM25$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+
+
+
+N_PM25 = length(unique(norway_PM25$Location))
+co_PM25 = matrix(0, N_PM25, 2)
+for (k in 1:N_PM25) {
+  co_PM25[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_PM25[k], ",")))
+}
+
+
+colors = matrix(c(
+  0, "#F0FFF4",    # Très bonne qualité
+  2, "#DCFFE4",    # Bonne
+  5, "#C8F7D0",   # Moyenne
+  7, "#A3E9B4",   # Médiocre
+  10, "#81D996",   # Mauvaise
+  12, "#66CC7F", # Très mauvaise
+  15, "#4CAF6A",   # Critique (valeur limite)
+  30, "#3D8B55",   # Alerte modérée
+  40, "#2E7D40",   # Alerte élevée
+  50, "#1B5E20"    # Alerte maximale
+), ncol = 2, byrow = TRUE)
+
+
+seuil_critique = as.numeric(colors[7,1])
+
+
+all_info_matrix_PM25_F = matrix(0, nrow = N_PM25, ncol = 7)
+nb_capteur_critique = 0
+
+#on prend les mesures du 31 janvier
+for (k in 1:N_PM25) {
+  if (!is.na(co_PM25[k, 1]) & !is.na(co_PM25[k, 2])) {
+    if (format(temps[k], "%Y") == "2025" & format(temps[k], "%m") == "01" & format(temps[k], "%d") == "31" & as.numeric(all_info_PM25$Value[k])>=0) {
+      all_info_matrix_PM25_F[k, 1] = as.numeric(co_PM25[k, 1])
+      all_info_matrix_PM25_F[k, 2] = as.numeric(co_PM25[k, 2])
+      all_info_matrix_PM25_F[k, 3] = as.character(all_info_PM25$Pollutant[k])
+      all_info_matrix_PM25_F[k, 4] = as.numeric(all_info_PM25$Value[k])
+      all_info_matrix_PM25_F[k, 5] = as.character(all_info_PM25$Unit[k])
+      all_info_matrix_PM25_F[k, 6] = as.character(temps[k])
+
+      if (as.numeric(all_info_PM25$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_PM25$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_PM25_F[k, 7] = colors[10, 2]  #cas >= 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_PM25$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_PM25_F[k, 7] = colors[i, 2]
+            break
+          }
+        }
+      }
+    }
+  }
+}
+all_info_matrix_PM25_F = all_info_matrix_PM25_F[apply(all_info_matrix_PM25_F, 1, function(x) all(!is.na(x) & x != 0)), ] #supprime toutes les lignes avec une valeur vide
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_PM25_F[,2]),
+    lat = as.numeric(all_info_matrix_PM25_F[,1]),
+    popup = paste(all_info_matrix_PM25_F[, 3], " : ", round(as.numeric(all_info_matrix_PM25_F[, 4]), 2), " ", all_info_matrix_PM25_F[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_PM25_F[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],
+    labels = c("0-2: Très bonne", "2-5", "5-7",
+               "7-10: Dégradée", "10-12",
+               "12-15", "15-30: Seuil OMS",
+               "30-40", "40-50", ">50: Alerte Pollution UE"),
+    title = "Qualité de l'air (PM2.5) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_PM25_F), 1), "%"),
+    position = "topright"
+  )
+m
+
+```
+
+#### Inde : 
+
+Attention, les données de l'Inde sont celles d'Octobre 2022 par manque de données plus récentes.
+
+```{r f, echo=FALSE}
+
+library(leaflet)
+library(corrplot)
+
+measurement = read.csv("openaq.csv", sep = ";")
+
+
+norway_NO2 = measurement[measurement$Country.Label == "India" & measurement$Pollutant == "NO2", ]
+
+all_info_NO2 = norway_NO2[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+
+coordonnees_NO2 = unique(norway_NO2$Coordinates)
+
+temps = strptime(norway_NO2$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+
+N_NO2 = length(unique(norway_NO2$Location))
+
+co_NO2 = matrix(0, N_NO2, 2)
+for (k in 1:N_NO2) {
+  co_NO2[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_NO2[k], ",")))
+}
+
+
+colors = matrix(c(
+  0, "#F3E5FF",    # Très bonne qualité
+  4, "#D1C4E9",   # Bonne
+  8, "#B39DDB",   # Moyenne
+  12, "#9575CD",  # Médiocre
+  16, "#7E57C2",  # Mauvaise
+  20, "#673AB7",  # Très mauvaise
+  25, "#512DA8",  # Critique (seuil d'information)
+  50, "#4527A0",  # Alerte modérée
+  75, "#311B92",  # Alerte élevée
+  100, "#1A0F5F"   # Alerte maximale (seuil d'alerte)
+), ncol = 2, byrow = TRUE)
+seuil_critique = as.numeric(colors[7,1])
+nb_capteur_critique = 0
+
+all_info_matrix_NO2_I = matrix(0, nrow = N_NO2, ncol = 7)
+
+
+#on prend les mesures du 31 janvier
+for (k in 1:N_NO2) {
+  if (!is.na(co_NO2[k, 1]) & !is.na(co_NO2[k, 2])) {
+    if (format(temps[k], "%Y") == "2022" & format(temps[k], "%m") == "10" & format(temps[k], "%d") == "31" & as.numeric(all_info_NO2$Value[k])>=0){
+      all_info_matrix_NO2_I[k, 1] = as.numeric(co_NO2[k, 1])
+      all_info_matrix_NO2_I[k, 2] = as.numeric(co_NO2[k, 2])
+      all_info_matrix_NO2_I[k, 3] = as.character(all_info_NO2$Pollutant[k])
+      all_info_matrix_NO2_I[k, 4] = as.numeric(all_info_NO2$Value[k])
+      all_info_matrix_NO2_I[k, 5] = as.character(all_info_NO2$Unit[k])
+      all_info_matrix_NO2_I[k, 6] = as.character(temps[k])
+      
+      if (as.numeric(all_info_NO2$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_NO2$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_NO2_I[k, 7] = colors[10, 2]  #cas >= 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_NO2$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_NO2_I[k, 7] = colors[i, 2]
+            break
+          }
+        }
+      }
+    }
+  }
+}
+all_info_matrix_NO2_I = all_info_matrix_NO2_I[apply(all_info_matrix_NO2_I, 1, function(x) all(!is.na(x) & x != 0)), ] #supprime toutes les lignes avec une valeur vide
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_NO2_I[,2]),
+    lat = as.numeric(all_info_matrix_NO2_I[,1]),
+    popup = paste(all_info_matrix_NO2_I[, 3], " : ", round(as.numeric(all_info_matrix_NO2_I[, 4]), 2), " ", all_info_matrix_NO2_I[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_NO2_I[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],
+    labels = c("0-4: Très bonne", "4-8", "8-12",
+               "12-16: Dégradée", "16-20",
+               "20-25", "25-50: Seuil OMS",
+               "50-75", "75-100", ">100: Alerte Pollution UE"),
+    title = "Qualité de l'air (NO2) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_NO2_I), 1), "%"),
+    position = "topright"
+  )
+m
+library(leaflet)
+library(corrplot)
+
+measurement = read.csv("openaq.csv", sep = ";")
+
+norway_PM10 = measurement[measurement$Country.Label == "India" & measurement$Pollutant == "PM10", ]
+all_info_PM10 = norway_PM10[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+coordonnees_PM10 = unique(norway_PM10$Coordinates)
+temps = strptime(norway_PM10$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+N_PM10 = length(unique(norway_PM10$Location))
+
+
+
+co_PM10 = matrix(0, N_PM10, 2)
+for (k in 1:N_PM10) {
+  co_PM10[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_PM10[k], ",")))
+}
+
+
+colors = matrix(c(
+  0, "#F0F9FF",    # Très bonne qualité
+  7, "#D0EBFF",   # Bonne
+  16, "#A5D8FF",   # Moyenne
+  25, "#74C0FC",   # Médiocre
+  32, "#4DABF7",   # Mauvaise
+  40, "#339AF0",   # Très mauvaise
+  45, "#228BE6",   # Critique (seuil d'information)
+  100, "#1C7ED6",   # Alerte modérée
+  200, "#1971C2",   # Alerte élevée
+  300, "#1864AB"    # Alerte maximale (seuil d'alerte)
+), ncol = 2, byrow = TRUE)
+seuil_critique = as.numeric(colors[7,1])
+
+
+all_info_matrix_PM10_I = matrix(0, nrow = N_PM10, ncol = 7)
+nb_capteur_critique = 0
+
+#on prend les mesures du 10 octobre 2022
+for (k in 1:N_PM10) {
+  if (!is.na(co_PM10[k, 1]) & !is.na(co_PM10[k, 2])) {
+    if (format(temps[k], "%Y") == "2022" & format(temps[k], "%m") == "10" & format(temps[k], "%d") == "31" & as.numeric(all_info_PM10$Value[k])>=0){
+      all_info_matrix_PM10_I[k, 1] = as.numeric(co_PM10[k, 1])
+      all_info_matrix_PM10_I[k, 2] = as.numeric(co_PM10[k, 2])
+      all_info_matrix_PM10_I[k, 3] = as.character(all_info_PM10$Pollutant[k])
+      all_info_matrix_PM10_I[k, 4] = as.numeric(all_info_PM10$Value[k])
+      all_info_matrix_PM10_I[k, 5] = as.character(all_info_PM10$Unit[k])
+      all_info_matrix_PM10_I[k, 6] = as.character(temps[k])
+      
+      if (as.numeric(all_info_PM10$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_PM10$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_PM10_I[k, 7] = colors[10, 2]  # Cas ≥ 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_PM10$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_PM10_I[k, 7] = colors[i, 2]
+            break
+          }
+        }
+      }
+    }
+  }
+}
+
+all_info_matrix_PM10_I = all_info_matrix_PM10_I[apply(all_info_matrix_PM10_I, 1, function(x) all(!is.na(x) & x != 0)), ] #Sup toutes les lignes avec une valeur vide
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_PM10_I[,2]),
+    lat = as.numeric(all_info_matrix_PM10_I[,1]),
+    popup = paste(all_info_matrix_PM10_I[, 3], " : ", round(as.numeric(all_info_matrix_PM10_I[, 4]), 2), " ", all_info_matrix_PM10_I[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_PM10_I[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],  
+    labels = c("0-7: Très bonne", "7-16", "16-25",
+               "25-32: Dégradée", "32-40",
+               "40-45", "45-100: Seuil OMS",
+               "100-200", "200-300", ">300: Alerte Pollution UE"),
+    title = "Qualité de l'air (PM10) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_PM10_I), 1), "%"),
+    position = "topright"
+  )
+
+m
+library(leaflet)
+library(corrplot)
+
+measurement = read.csv("openaq.csv", sep = ";")
+
+norway_PM25 = measurement[measurement$Country.Label == "India" & measurement$Pollutant == "PM2.5", ]
+all_info_PM25 = norway_PM25[, c("Pollutant", "Value", "Unit", "Last.Updated")]
+coordonnees_PM25 = unique(norway_PM25$Coordinates)
+temps = strptime(all_info_PM25$Last.Updated, format = "%Y-%m-%dT%H:%M:%S")
+
+
+
+N_PM25 = length(unique(norway_PM25$Location))
+co_PM25 = matrix(0, N_PM25, 2)
+for (k in 1:N_PM25) {
+  co_PM25[k, 1:2] = as.numeric(unlist(strsplit(coordonnees_PM25[k], ",")))
+}
+
+
+colors = matrix(c(
+  0, "#F0FFF4",    # Très bonne qualité
+  2, "#DCFFE4",    # Bonne
+  5, "#C8F7D0",   # Moyenne
+  7, "#A3E9B4",   # Médiocre
+  10, "#81D996",   # Mauvaise
+  12, "#66CC7F", # Très mauvaise
+  15, "#4CAF6A",   # Critique (valeur limite)
+  30, "#3D8B55",   # Alerte modérée
+  40, "#2E7D40",   # Alerte élevée
+  50, "#1B5E20"    # Alerte maximale
+), ncol = 2, byrow = TRUE)
+
+
+seuil_critique = as.numeric(colors[7,1])
+
+
+all_info_matrix_PM25_I = matrix(0, nrow = N_PM25, ncol = 7)
+nb_capteur_critique = 0
+
+#on prend les mesures du 31 janvier
+for (k in 1:N_PM25) {
+  if (!is.na(co_PM25[k, 1]) & !is.na(co_PM25[k, 2])) {
+    if (format(temps[k], "%Y") == "2022" & format(temps[k], "%m") == "10" & format(temps[k], "%d") == "31" & as.numeric(all_info_PM25$Value[k])>=0) {
+      all_info_matrix_PM25_I[k, 1] = as.numeric(co_PM25[k, 1])
+      all_info_matrix_PM25_I[k, 2] = as.numeric(co_PM25[k, 2])
+      all_info_matrix_PM25_I[k, 3] = as.character(all_info_PM25$Pollutant[k])
+      all_info_matrix_PM25_I[k, 4] = as.numeric(all_info_PM25$Value[k])
+      all_info_matrix_PM25_I[k, 5] = as.character(all_info_PM25$Unit[k])
+      all_info_matrix_PM25_I[k, 6] = as.character(temps[k])
+      
+      if (as.numeric(all_info_PM25$Value[k]) >= seuil_critique) {
+        nb_capteur_critique = nb_capteur_critique + 1
+      }
+      
+      if (as.numeric(all_info_PM25$Value[k]) >= as.numeric(colors[10, 1])) {
+        all_info_matrix_PM25_I[k, 7] = colors[10, 2]  #cas >= 50 µg/m³
+      } else {
+        for (i in 1:10) {
+          if (as.numeric(all_info_PM25$Value[k]) < as.numeric(colors[i, 1])) {
+            all_info_matrix_PM25_I[k, 7] = colors[i, 2]
+            break
+          }
+        }
+      }
+    }
+  }
+}
+
+all_info_matrix_PM25_I = all_info_matrix_PM25_I[apply(all_info_matrix_PM25_I, 1, function(x) all(!is.na(x) & x != 0)), ] #supprime toutes les lignes avec une valeur vide
+
+
+m <- leaflet() %>%
+  addTiles() %>% 
+  addCircleMarkers(
+    lng = as.numeric(all_info_matrix_PM25_I[,2]),
+    lat = as.numeric(all_info_matrix_PM25_I[,1]),
+    popup = paste(all_info_matrix_PM25_I[, 3], " : ", round(as.numeric(all_info_matrix_PM25_I[, 4]), 2), " ", all_info_matrix_PM25_I[, 5]),
+    stroke = TRUE,                       
+    color = "grey",                     
+    weight = 2,                         
+    opacity = 0.2,                         
+    fillColor = all_info_matrix_PM25_I[,7],
+    fillOpacity = 0.8,
+    radius = 7
+  )%>%
+  addLegend(
+    position = "bottomright",
+    colors = colors[,2],
+    labels = c("0-2: Très bonne", "2-5", "5-7",
+               "7-10: Dégradée", "10-12",
+               "12-15", "15-30: Seuil OMS",
+               "30-40", "40-50", ">50: Alerte Pollution UE"),
+    title = "Qualité de l'air (PM2.5) (µg/m³)",
+    opacity = 1
+  )%>% addControl(
+    html = paste0("<b>Pourcentage des capteurs qui dépassent le seuil critique : </b>", round((nb_capteur_critique * 100) / nrow(all_info_matrix_PM25_I), 1), "%"),
+    position = "topright"
+  )
+m
+
+```
+
+### Observations et remarques - Cartes
+
+#### Norvège
+
+On remarque que la Norvège est assez polluée en NO2 comparés aux autres pays.
+
+#### France
+
+On observe qu'encore une fois, le NO2 est le polluant le plus présent.
+
+#### Inde
+
+Contrairement aux deux premiers pays, la présence de NO2 en Inde est conséquente mais minime par rapport à ceux de PM25 et de PM10 qui dépassent sur la quasi totalité du territoire les seuils critiques.
+
+
+
+## Traitement des données sous forme d'histogrammes (ou diagrammes en barres) :
+
+Nous commençons par calculer la présence moyenne de chaque polluant pour un pays donné.
+
+```{r presure4}
+
+moy_PM25 = mean(as.numeric(all_info_matrix_PM25[,4]))
+moy_PM10 = mean(as.numeric(all_info_matrix_PM10[,4]))
+moy_NO2 = mean(as.numeric(all_info_matrix_NO2[,4]))
+
+```
+
+### Définition des seuils des trois polluants :
+
+Sous forme d'échelle de couleurs du vert au rouge pour que ce soit visuel.
+
+```{r presure7}
+
+colors_PM25 = matrix(c(
+  0, "#00FF00",
+  2, "#66FF00",
+  5, "#AAFF00",
+  7, "#E2FF00",
+  10, "#FFFF00",
+  12, "#FFCC00",
+  15, "#FFAA00",       # seuil critique
+  30, "#FF7100",
+  40, "#FF0000",
+  50, "#800000"
+), ncol = 2, byrow = TRUE)
+
+
+colors_PM10 = matrix(c(
+  0, "#00FF00",
+  7, "#66FF00",
+  16, "#AAFF00",
+  25, "#E2FF00",
+  32, "#FFFF00",
+  40, "#FFCC00",
+  45, "#FFAA00",       # seuil critique
+  100, "#FF7100",
+  200, "#FF3800",
+  300, "#800000"
+), ncol = 2, byrow = TRUE)
+
+
+colors_NO2 = matrix(c(
+  0, "#00FF00",
+  4, "#71FF00",
+  8, "#AAFF00",
+  12, "#E2FF00",
+  16, "#FFE200",
+  20, "#FFAA00",
+  25, "#FF7100",     # seuil critique
+  50, "#FF3800",
+  75, "#FF0000",
+  100, "#800000"
+), ncol = 2, byrow = TRUE)
+
+```
+
+### Initialisation des vecteurs 
+
+```{r presure5}
+
+polluants = c("PM2.5", "PM10", "NO2")
+valeurs = c(moy_PM25, moy_PM10, moy_NO2)
+
+color = c(0,0,0)
+
+#PM25
+for (i in 1:10) {
+  if (valeurs[1] < as.numeric(colors_PM25[i, 1])) {
+    color[1] = colors_PM25[i, 2]
+    break
+  }
+}
+if (valeurs[1]> as.numeric(colors_PM25[10,1])){
+  color[1] = colors_PM25[10,2]
+}
+
+#PM10
+for (i in 1:10) {
+  if (valeurs[2] < as.numeric(colors_PM10[i, 1])) {
+    color[2] = colors_PM10[i, 2]
+    break
+  }
+}
+if (valeurs[2]>  as.numeric(colors_PM10[10,1])){
+  color[2] = colors_PM10[10,2]
+}
+
+#NO2
+for (i in 1:10) {
+  if (valeurs[3] < as.numeric(colors_NO2[i, 1])) {
+    color[3] = colors_NO2[i, 2]
+    break
+  }
+}
+if (valeurs[3]> as.numeric(colors_NO2[10,1])){
+  color[3] = colors_NO2[10,2]
+}
+
+```
+
+### Affichage du diagramme :
+
+```{r presure6}
+
+graph_barres = barplot(valeurs,
+                           names.arg = polluants,
+                           col = color,
+                           ylim = c(0, 40),
+                           main = "Moyenne de pollution en Norvège",
+                           xlab = "Polluants",
+                           ylab = "Concentration (µg/m³)")
+
+#ajout des valeurs sur le bas des barres
+text(x = graph_barres,
+     y = 2, 
+     labels = round(valeurs, 1), 
+     cex = 1.5, col = "black")
+
+```
+
+### Idem pour les autres pays : 
+
+```{r presure11, echo=FALSE}
+
+moy_PM25_F = mean(as.numeric(all_info_matrix_PM25_F[,4]))
+
+moy_PM10_F = mean(as.numeric(all_info_matrix_PM10_F[,4]))
+
+moy_NO2_F = mean(as.numeric(all_info_matrix_NO2_F[,4]))
+
+
+colors_PM25_F = matrix(c(
+  0, "#00FF00",
+  2, "#66FF00",
+  5, "#AAFF00",
+  7, "#E2FF00",
+  10, "#FFFF00",
+  12, "#FFCC00",
+  15, "#FFAA00",       #  seuil critique
+  30, "#FF7100",
+  40, "#FF0000",
+  50, "#800000"
+), ncol = 2, byrow = TRUE)
+
+
+colors_PM10_F = matrix(c(
+  0, "#00FF00",
+  7, "#66FF00",
+  16, "#AAFF00",
+  25, "#E2FF00",
+  32, "#FFFF00",
+  40, "#FFCC00",
+  45, "#FFAA00",       #  seuil critique
+  100, "#FF7100",
+  200 ,"#FF3800",
+  300, "#800000"
+), ncol = 2, byrow = TRUE)
+
+
+colors_NO2_F = matrix(c(
+  0, "#00FF00",
+  4, "#71FF00",
+  8, "#AAFF00",
+  12, "#E2FF00",
+  16, "#FFE200",
+  20, "#FFAA00",
+  25, "#FF7100",     #  seuil critique
+  50, "#FF3800",
+  75, "#FF0000",
+  100, "#800000"
+), ncol = 2, byrow = TRUE)
+
+
+polluants_F <- c("PM2.5", "PM10", "NO2")
+valeurs_F <- c(moy_PM25_F, moy_PM10_F, moy_NO2_F)
+
+color_F = c(0,0,0)
+
+#PM25
+for (i in 1:10) {
+  if (valeurs_F[1] < as.numeric(colors_PM25_F[i, 1])) {
+    color_F[1] = colors_PM25_F[i, 2]
+    break
+  }
+}
+if (valeurs_F[1]> as.numeric(colors_PM25_F[10,1])){
+  color_F[1] = colors_PM25_F[10,2]
+}
+#PM10
+for (i in 1:10) {
+  if (valeurs_F[2] < as.numeric(colors_PM10_F[i, 1])) {
+    color_F[2] = colors_PM10_F[i, 2]
+    break
+  }
+}
+if (valeurs_F[2]> as.numeric(colors_PM10_F[10,1])){
+  color_F[2] = colors_PM10_F[10,2]
+}
+#NO2
+for (i in 1:10) {
+  if (valeurs_F[3] < as.numeric(colors_NO2_F[i, 1])) {
+    color_F[3] = colors_NO2_F[i, 2]
+    break
+  }
+}
+if (valeurs_F[3]> as.numeric(colors_NO2_F[10,1])){
+  color_F[3] = colors_NO2_F[10,2]
+}
+
+graph_barres = barplot(valeurs_F,
+                           names.arg = polluants_F,
+                           col = color_F,
+                           ylim = c(0, 40),
+                           main = "Moyenne de pollution en France",
+                           xlab = "Polluants",
+                           ylab = "Concentration (µg/m³)")
+
+text(x = graph_barres,
+     y = 2, 
+     labels = round(valeurs_F, 1), 
+     cex = 1.5, col = "black")
+
+moy_PM25_I = mean(as.numeric(all_info_matrix_PM25_I[,4]))
+
+moy_PM10_I = mean(as.numeric(all_info_matrix_PM10_I[,4]))
+
+moy_NO2_I = mean(as.numeric(all_info_matrix_NO2_I[,4]))
+
+colors_PM25_I = matrix(c(
+  0, "#00FF00",
+  2, "#66FF00",
+  5, "#AAFF00",
+  7, "#E2FF00",
+  10, "#FFFF00",
+  12, "#FFCC00",
+  15, "#FFAA00",       # seuil critique
+  30, "#FF7100",
+  40, "#FF0000",
+  50, "#800000"
+), ncol = 2, byrow = TRUE)
+
+colors_PM10_I = matrix(c(
+  0, "#00FF00",
+  7, "#66FF00",
+  16, "#AAFF00",
+  25, "#E2FF00",
+  32, "#FFFF00",
+  40, "#FFCC00",
+  45, "#FFAA00",       # seuil critique
+  100, "#FF7100",
+  200 , "#FF3800",
+  300, "#800000"
+), ncol = 2, byrow = TRUE)
+
+
+
+colors_NO2_I = matrix(c(
+  0, "#00FF00",
+  4, "#71FF00",
+  8, "#AAFF00",
+  12, "#E2FF00",
+  16, "#FFE200",
+  20, "#FFAA00",
+  25, "#FF7100",     #  seuil critique
+  50, "#FF3800",
+  75, "#FF0000",
+  100, "#800000"
+), ncol = 2, byrow = TRUE)
+
+
+
+polluants_I <- c("PM2.5", "PM10", "NO2")
+valeurs_I <- c(moy_PM25_I, moy_PM10_I, moy_NO2_I)
+
+color_I = c(0,0,0)
+
+#PM25
+for (i in 1:10) {
+  if (valeurs_I[1] < as.numeric(colors_PM25_I[i, 1])) {
+    color_I[1] = colors_PM25_I[i, 2]
+    break
+  }
+}
+if (valeurs_I[1]> as.numeric(colors_PM25_I[10,1])){
+  color_I[1] = colors_PM25_I[10,2]
+}
+#PM10
+
+for (i in 1:10) {
+  if (valeurs_I[2] < as.numeric(colors_PM10_I[i, 1])) {
+    color_I[2] = colors_PM10_I[i, 2]
+    break
+  }
+}
+if (valeurs_I[2]> as.numeric(colors_PM10_I[10,1])){
+  color_I[2] = colors_PM10_I[10,2]
+}
+#NO2
+for (i in 1:10) {
+  if (valeurs_I[3] < as.numeric(colors_NO2_I[i, 1])) {
+    color_I[3] = colors_NO2_I[i, 2]
+    break
+  }
+}
+if (valeurs_I[3]> as.numeric(colors_NO2_I[10,1])){
+  color_I[3] = colors_NO2_I[10,2]
+}
+
+graph_barres = barplot(valeurs_I,
+                           names.arg = polluants_I,
+                           col = color_I,
+                           ylim = c(0, 200),
+                           main = "Moyenne de pollution en Inde",
+                           xlab = "Polluants",
+                           ylab = "Concentration (µg/m³)")
+
+text(x = graph_barres,
+     y = 10, 
+     labels = round(valeurs_I, 1), 
+     cex = 1.5, col = "black")
+
+```
+
+### Observations et remarques - Histogrammes
+
+#### Norvège
+
+Comme on l'avait remarqué sur les cartes, le polluant le plus présent au dela des seuils préconisés est le NO2.
+
+#### France
+
+On retrouve un cas similaire à la Norvège mais avec un taux de NO2 plus acceptable.
+
+#### Inde
+
+Comme l'hypothèse de l'introduction, l'Inde a des taux largement supérieurs aux autres pays et surtout bien supérieurs aux seuils préconisés.
+
+
+
+## Traitement des informations sous forme de matrices de corrélation :
+
+Cette fois-ci, nous n'avons certainement pas utilisé la méthode la plus efficace.
+D'abord, on regarde quelle est la date qui contient le plus de données pour chaque polluant.
+
+### Tri des données
+
+```{r presure8}
+
+a = unique(all_info_matrix_NO2[,6])
+
+for (date in a) {
+  print(paste("NO2", date, nrow(all_info_matrix_NO2[all_info_matrix_NO2[,6] == date, , drop = FALSE])))
+  print(paste("PM10", date, nrow(all_info_matrix_PM10[all_info_matrix_PM10[,6] == date, , drop = FALSE])))
+  print(paste("NO2", date, nrow(all_info_matrix_PM25[all_info_matrix_PM25[,6] == date, , drop = FALSE])))
+  print("_________________________")
+}
+
+```
+
+Nous n'utilisons que les données de la date renvoyée ci-dessus
+
+```{r presure9}
+
+x = all_info_matrix_NO2[all_info_matrix_NO2[,6] == "2025-01-31 10:00:00", , drop = FALSE]
+y = all_info_matrix_PM10[all_info_matrix_PM10[,6] == "2025-01-31 10:00:00", , drop = FALSE][1:nrow(x),]
+z = all_info_matrix_PM25[all_info_matrix_PM25[,6] == "2025-01-31 10:00:00", , drop = FALSE][1:nrow(x),]
+
+#initialisation de la matrice
+
+ a = as.matrix(cbind(
+   as.numeric(x[,4]),
+   as.numeric(y[,4]),
+   as.numeric(z[,4])
+ ))
+
+colnames(a) = c('NO2', 'PM10', 'PM25')
+
+```
+
+### Affichage de la matrice
+
+```{r presure10}
+
+library(corrplot)
+cor_matrix <- cor(a, use = "complete.obs")
+
+corrplot(cor_matrix,
+         method = "circle",
+         type = "full",
+         order = "hclust",
+         tl.cex = 1.2,
+         tl.col = "black",
+         col = colorRampPalette(c("#B2182B", "white", "#2166AC"))(200),
+         addCoef.col = "black", #affiche les valeurs de corrélation
+         number.cex = 0.7,
+         mar = c(0, 0, 1, 0)) #réduit les marges
+
+title("Norvège", line = 3)
+
+```
+
+### Idem pour les autres pays
+
+```{r presure15, echo=FALSE}
+
+a = unique(all_info_matrix_NO2_F[,6])
+
+
+z = all_info_matrix_PM25_F[all_info_matrix_PM25_F[,6] == "2025-01-31 09:00:00", , drop = FALSE]
+x = all_info_matrix_NO2_F[all_info_matrix_NO2_F[,6] == "2025-01-31 09:00:00", , drop = FALSE][1:nrow(z),]
+y = all_info_matrix_PM10_F[all_info_matrix_PM10_F[,6] == "2025-01-31 09:00:00", , drop = FALSE][1:nrow(z),]
+
+
+ a = as.matrix(cbind(
+   as.numeric(x[,4]),
+   as.numeric(y[,4]),
+   as.numeric(z[,4])
+ ))
+
+
+colnames(a) = c('NO2', 'PM10', 'PM25')
+
+library(corrplot)
+cor_matrix <- cor(a, use = "complete.obs")
+
+corrplot(cor_matrix,
+         method = "circle",
+         type = "full",
+         order = "hclust",
+         tl.cex = 1.2,
+         tl.col = "black",
+         col = colorRampPalette(c("#B2182B", "white", "#2166AC"))(200),
+         addCoef.col = "black",  #affiche les valeurs de corrélation
+         number.cex = 0.7,
+         mar = c(0, 0, 1, 0))    #réduit les marges
+
+title("France", line = 3)
+
+#recupère dans x,y,z uniquement les lignes avec cette date
+
+z = all_info_matrix_PM25_I[all_info_matrix_PM25_I[,6] == "2022-10-31 03:00:00", , drop = FALSE]
+x = all_info_matrix_NO2_I[all_info_matrix_NO2_I[,6] == "2022-10-31 03:00:00", , drop = FALSE][1:nrow(z),]
+y = all_info_matrix_PM10_I[all_info_matrix_PM10_I[,6] == "2022-10-31 03:00:00", , drop = FALSE][1:nrow(z),]
+
+
+#On fait la matrice
+
+a = as.matrix(cbind(
+  as.numeric(x[,4]),
+  as.numeric(y[,4]),
+  as.numeric(z[,4])
+))
+
+
+colnames(a) = c('NO2', 'PM10', 'PM25')
+
+
+#rendu
+
+library(corrplot)
+cor_matrix <- cor(a, use = "complete.obs")
+
+
+corrplot(cor_matrix,
+         method = "circle",
+         type = "full",
+         order = "hclust",
+         tl.cex = 1.2,
+         tl.col = "black",
+         col = colorRampPalette(c("#B2182B", "white", "#2166AC"))(200),
+         addCoef.col = "black",  #affiche les valeurs de corrélation
+         number.cex = 0.7,
+         mar = c(0, 0, 1, 0))    #réduit les marges
+
+title("Inde", line = 3)
+
+
+```
+
+### Observations et remarques - Matrices de corrélation
+
+On remarque que les trois matrices de corrélations sont presques identiques, elles traduisent qu'il n'y a presque aucun lien de corrélation entre ces trois polluants.
+
+
+
+## Autocritique
+
+  Nous avons également pensé au traitement des données sous forme de graphique mais cela n'était pas pertinent en sachant que nos données n'ont pas de suivi au cours du temps. En effet, nous n'avons accès qu'à la dernière valeur de chaque capteur.
+
+
+
+## Conclusion
+
+- PM25 et PM10 : l'Inde a un air tout particulièrement pollué avec des taux moyens quotidiens environ 12 fois plus élevés qu'en France et en Norvège.
+
+- NO2 : pollution de l'air élevé dans les trois pays.
+
+  Par notre étude de données, nous avons observé que tous les pays du monde ne respire pas le même air, certains pays sont exposés à un air très pollué qui dépasse les seuils critiques de l'OMS tandis que d'autre ont un bilan positif et n'ont pas nescessairement besoin de réduire leurs émissions.
+
+
+
+Fin du compte rendu,
+Merci
